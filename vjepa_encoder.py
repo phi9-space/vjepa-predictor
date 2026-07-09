@@ -245,9 +245,8 @@ class VJEPAEncoder:
         Returns:
             [32, 24, 24, 768] float32 tensor (always FP32, even if model is BF16).
         """
-        assert frames.shape[0] == cfg.TUBELET_RAW_FRAMES, (
-            f"Expected {cfg.TUBELET_RAW_FRAMES} frames, got {frames.shape[0]}"
-        )
+        # We removed the hardcoded 64-frame assert to allow processing
+        # variable length video sequences, as VJEPA can truncate its pos embeddings.
         assert frames.ndim == 4 and frames.shape[3] == 3, (
             f"Expected [T, H, W, 3] uint8, got shape {frames.shape}"
         )
@@ -270,7 +269,7 @@ class VJEPAEncoder:
         # Step 3: Reshape to [32, 24, 24, 768] and always cast back to FP32
         z = out.reshape(
             1,
-            cfg.TUBELET_LATENT_FRAMES,
+            -1,
             cfg.LATENT_SPATIAL,
             cfg.LATENT_SPATIAL,
             cfg.EMBED_DIM,

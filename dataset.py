@@ -81,7 +81,7 @@ def decode_video(
         proc = subprocess.run(
             [
                 "ffmpeg", "-y", "-loglevel", "error",
-                "-hwaccel", "cuda",             # NVIDIA GPU hardware decode
+                "-t", "30",
                 "-i", tmp_path,
                 "-vf", scale_filter,
                 "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"

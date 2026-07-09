@@ -3,6 +3,10 @@ import torch.optim as optim
 import math
 import logging
 from pathlib import Path
+import subprocess
+import shutil
+import time
+import os
 from huggingface_hub import HfApi
 
 from v2 import config as cfg
@@ -66,6 +70,26 @@ def evaluate(p_theta, q_theta, val_loader, loss_fn, device, steps: int = 50):
     avg_loss = total_loss / steps
     return avg_loss
 
+def get_buffer_count(buffer_dir):
+    if not buffer_dir.exists(): return 0
+    return len([f for f in os.listdir(buffer_dir) if f.endswith('.pt')])
+
+def clear_buffer(buffer_dir):
+    if buffer_dir.exists():
+        for f in os.listdir(buffer_dir):
+            if f.endswith('.pt'):
+                os.remove(buffer_dir / f)
+
+def wait_for_buffer(buffer_dir):
+    logger.info(f"Waiting for background worker to fill {buffer_dir.name}...")
+    while True:
+        count = get_buffer_count(buffer_dir)
+        if count >= cfg.TUBELETS_PER_BUFFER:
+            break
+        logger.info(f"Buffer {buffer_dir.name} progress: {count}/{cfg.TUBELETS_PER_BUFFER}")
+        time.sleep(10)
+    logger.info(f"Buffer {buffer_dir.name} is ready!")
+
 def train():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info(f"Training on device: {device}")
@@ -78,9 +102,8 @@ def train():
     p_theta = create_p_theta().to(device)
     q_theta = create_q_theta().to(device)
     
-    # 2. Dataloaders
-    train_loader, val_loader = get_dataloaders(batch_size=cfg.BATCH_SIZE, num_workers=4)
-    train_iter = iter(train_loader)
+    active_buffer = cfg.DISK_BUFFER_A
+    inactive_buffer = cfg.DISK_BUFFER_B
     
     # 3. Optimizer
     params = list(p_theta.parameters()) + list(q_theta.parameters())
@@ -120,24 +143,40 @@ def train():
         logger.info(f"Resumed successfully from Epoch {start_epoch - 1} with Best Val Loss {best_val_loss:.4f}")
     
     logger.info("Starting Phase 2 Training (CNN Compressor)")
+    
+    # Start the worker for the active buffer if it needs filling
+    bg_process = None
+    if get_buffer_count(active_buffer) < cfg.TUBELETS_PER_BUFFER:
+        logger.info(f"Active buffer {active_buffer.name} is not full. Starting worker...")
+        bg_process = subprocess.Popen(["python3", "/root/v2/data/buffer_worker.py", "--buffer", str(active_buffer), "--workers", "8"])
+        wait_for_buffer(active_buffer)
+        if bg_process:
+            logger.info("Terminating initial active buffer worker before training...")
+            bg_process.terminate()
+            bg_process.wait()
+            
+    logger.info(f"Starting background worker for {inactive_buffer.name}...")
+    bg_process = subprocess.Popen(["python3", "/root/v2/data/buffer_worker.py", "--buffer", str(inactive_buffer), "--workers", "8"])
+    
     for epoch in range(start_epoch, cfg.EPOCHS + 1):
+        wait_for_buffer(active_buffer)
+        
+        train_loader, val_loader = get_dataloaders(buffer_dir=str(active_buffer), batch_size=cfg.BATCH_SIZE, num_workers=cfg.NUM_WORKERS)
+        train_iter = iter(train_loader)
+        
         p_theta.train()
         q_theta.train()
         
         epoch_loss = 0.0
         
-        # We use TUBELETS_PER_EPOCH to define a virtual "epoch" over the streaming dataset
-        # Since BATCH_SIZE is 8, steps per epoch is TUBELETS_PER_EPOCH / BATCH_SIZE
-        steps_per_epoch = cfg.TUBELETS_PER_EPOCH // cfg.BATCH_SIZE
+        # We use TUBELETS_PER_BUFFER to define a virtual "epoch" over the streaming dataset
+        steps_per_epoch = cfg.TUBELETS_PER_BUFFER // cfg.BATCH_SIZE
         if steps_per_epoch == 0: steps_per_epoch = 100
         
         for step in range(steps_per_epoch):
             try:
                 z_batch = next(train_iter)
             except StopIteration:
-                logger.info("Dataset stream exhausted! Dynamically pulling latest files from HuggingFace...")
-                # Recreate the dataloader with a new seed to fetch any newly uploaded parquet shards
-                train_loader, val_loader = get_dataloaders(batch_size=cfg.BATCH_SIZE, num_workers=4, seed=epoch+step)
                 train_iter = iter(train_loader)
                 z_batch = next(train_iter)
                 
@@ -179,6 +218,20 @@ def train():
         val_loss = evaluate(p_theta, q_theta, val_loader, loss_fn, device, steps=20)
         logger.info(f"--- Epoch {epoch} Complete | Train Loss: {epoch_loss/steps_per_epoch:.4f} | Val Loss: {val_loss:.4f} ---")
         
+        # Buffer Swap Logic
+        if bg_process:
+            logger.info("Terminating background worker before swapping buffers...")
+            bg_process.terminate()
+            bg_process.wait()
+            
+        logger.info(f"Clearing active buffer {active_buffer.name}...")
+        clear_buffer(active_buffer)
+        
+        active_buffer, inactive_buffer = inactive_buffer, active_buffer
+        
+        logger.info(f"Starting background worker for the new inactive buffer {inactive_buffer.name}...")
+        bg_process = subprocess.Popen(["python3", "/root/v2/data/buffer_worker.py", "--buffer", str(inactive_buffer), "--workers", "8"])
+        
         # Early Stopping and Checkpointing
         checkpoint_data = {
             'epoch': epoch,
@@ -211,11 +264,11 @@ def train():
         # Upload to HuggingFace
         if cfg.HF_TOKEN and hasattr(cfg, 'HF_REPO_MODEL'):
             try:
-                logger.info(f"Uploading checkpoints to HuggingFace ({cfg.HF_REPO_MODEL}) on branch v2-pointwise-ffn...")
+                logger.info(f"Uploading checkpoints to HuggingFace ({cfg.HF_REPO_MODEL}) on branch v2.3...")
                 api = HfApi(token=cfg.HF_TOKEN)
                 api.create_repo(repo_id=cfg.HF_REPO_MODEL, private=True, exist_ok=True)
                 try:
-                    api.create_branch(repo_id=cfg.HF_REPO_MODEL, branch="v2-pointwise-ffn", exist_ok=True)
+                    api.create_branch(repo_id=cfg.HF_REPO_MODEL, branch="v2.3", exist_ok=True)
                 except Exception as e:
                     logger.warning(f"Branch creation warning: {e}")
                 
@@ -225,7 +278,7 @@ def train():
                     path_in_repo=f"checkpoints/{epoch_checkpoint_name}",
                     repo_id=cfg.HF_REPO_MODEL,
                     repo_type="model",
-                    revision="v2-pointwise-ffn"
+                    revision="v2.3"
                 )
                 # Upload last_checkpoint
                 api.upload_file(
@@ -233,7 +286,7 @@ def train():
                     path_in_repo="last_checkpoint.pt",
                     repo_id=cfg.HF_REPO_MODEL,
                     repo_type="model",
-                    revision="v2-pointwise-ffn"
+                    revision="v2.3"
                 )
                 # If best, upload best_oracles.pt
                 if patience_counter == 0:
@@ -242,7 +295,7 @@ def train():
                         path_in_repo="best_oracles.pt",
                         repo_id=cfg.HF_REPO_MODEL,
                         repo_type="model",
-                        revision="v2-pointwise-ffn"
+                        revision="v2.3"
                     )
                 logger.info("Successfully uploaded checkpoints to HuggingFace!")
             except Exception as e:

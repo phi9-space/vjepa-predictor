@@ -10,13 +10,12 @@ def benchmark_dataloader():
     # But wait, latent_dataset.py hardcodes self.local_dir = "/root/v2/data/data/train"
     # So we'll symlink our benchmark data there
     
-    cfg.BATCH_SIZE = 8
-    
-    print("Initializing DataLoader with num_workers=8...")
+    print(f"Initializing DataLoader with num_workers={cfg.NUM_WORKERS}, batch_size={cfg.BATCH_SIZE}...")
     try:
         train_loader, val_loader = get_dataloaders(
+            buffer_dir=str(cfg.DISK_BUFFER_A),
             batch_size=cfg.BATCH_SIZE,
-            num_workers=8 # 8 workers to guarantee we stay well under 125GB
+            num_workers=cfg.NUM_WORKERS 
         )
         
         print("Starting DataLoader benchmark...")
@@ -30,7 +29,7 @@ def benchmark_dataloader():
             # Move to device to simulate the exact VRAM transfer
             b = batch.to("cuda")
             
-            if (i+1) % 10 == 0:
+            if True:
                 elapsed = time.time() - start_time
                 batches_per_sec = (i+1) / elapsed
                 print(f"Processed {i+1} batches... ({batches_per_sec:.2f} batches/sec) | GPU Mem: {torch.cuda.memory_allocated()/1024**3:.2f} GB")

@@ -24,9 +24,9 @@ class CNNPredictor(nn.Module):
         self.depthwise = nn.Conv3d(
             in_channels=768,
             out_channels=768,
-            kernel_size=(3, 3, 3),
+            kernel_size=(3, 5, 5),
             stride=1,
-            padding=(0, 1, 1), # No temporal padding here (handled by temporal_pad)
+            padding=(0, 2, 2), # No temporal padding here (handled by temporal_pad)
             groups=768,
             bias=True
         )
@@ -40,19 +40,17 @@ class CNNPredictor(nn.Module):
             nn.Conv3d(in_channels=3072, out_channels=768, kernel_size=(1, 1, 1), bias=True)
         )
 
-        # The Retraction Map (Scalar Gated Integration)
-        # Gate sees [Z_in, Delta_Z_raw] (1536 channels) and outputs 1 channel
-        self.w_gate = nn.Conv3d(
-            in_channels=1536,
-            out_channels=1,
-            kernel_size=(1, 1, 1),
-            bias=True
-        )
+        # The Retraction Map (Semantic Volumetric Gate)
+        # Gate sees [Z_in, Delta_Z_raw] (1536 channels) and outputs 768 channels
+        self.contract = nn.Conv3d(1536, 128, kernel_size=(1, 1, 1))
+        self.act = nn.SiLU()
+        self.expand = nn.Conv3d(128, 768, kernel_size=(1, 1, 1))
+        self.sigmoid = nn.Sigmoid()
         
-        # Init: normal_(std=0.01) keeps 99.7% of pre-sigmoid in [-0.03, 0.03]
-        # This forces the sigmoid to ~0.5 (balanced initial blend)
-        nn.init.normal_(self.w_gate.weight, mean=0.0, std=0.01)
-        nn.init.constant_(self.w_gate.bias, 0.0)
+        # Deterministic Identity-Biased Initialization
+        # Forces sigmoid to ~0.047 (routing 95.3% Z_in and 4.7% Delta_Z_mixed initially)
+        nn.init.constant_(self.expand.weight, 0.0)
+        nn.init.constant_(self.expand.bias, -3.0)
 
     def forward(self, z_in: torch.Tensor) -> torch.Tensor:
         """
@@ -72,7 +70,10 @@ class CNNPredictor(nn.Module):
         # 4. Retraction Gate
         # Concatenate Z_in and Delta_Z_raw along the channel dimension
         gate_input = torch.cat([z_in, delta_z_raw], dim=1) # [B, 1536, T, 24, 24]
-        u = torch.sigmoid(self.w_gate(gate_input))         # [B, 1, T, 24, 24]
+        u = self.contract(gate_input)
+        u = self.act(u)
+        u = self.expand(u)
+        u = self.sigmoid(u)                                # [B, 768, T, 24, 24]
         
         # 5. Blend
         z_target = (1 - u) * z_in + u * delta_z_mixed

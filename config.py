@@ -161,13 +161,18 @@ ADAM_BETAS = (0.9, 0.999)
 ADAM_EPS = 1e-8
 
 # Training loop
-BATCH_SIZE = 8
+BATCH_SIZE = 64
+NUM_WORKERS = 2
+PREFETCH_FACTOR = 2
 EPOCHS = 100
 PATIENCE = 10                          # early stopping patience (§5.D)
 GRAD_CLIP_NORM = 10.0                  # gradient clipping max norm
 
 # Data budget
-TUBELETS_PER_EPOCH = 5000              # IID random sample per virtual epoch
+TUBELETS_PER_EPOCH = 500               # IID random sample per virtual epoch
+TUBELETS_PER_BUFFER = 500              # Size of the disk buffer
+DISK_BUFFER_A = V2_ROOT / "data" / "buffer_A"
+DISK_BUFFER_B = V2_ROOT / "data" / "buffer_B"
 TRAIN_VAL_SPLIT = 0.9                  # 90% train, 10% validation (video-level)
 
 # Adaptive Volatility-Gated Huber Loss (§5.B)
@@ -188,3 +193,5 @@ def ensure_dirs() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     CALIBRATION_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     TRAINING_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    DISK_BUFFER_A.mkdir(parents=True, exist_ok=True)
+    DISK_BUFFER_B.mkdir(parents=True, exist_ok=True)

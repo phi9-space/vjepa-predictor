@@ -1,1 +1,1 @@
-from .latent_dataset import Ego10kLatentStream, get_dataloaders
+from .latent_dataset import get_dataloaders
