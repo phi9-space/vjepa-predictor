@@ -34,9 +34,9 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE.parent) not in sys.path:
     sys.path.insert(0, str(_HERE.parent))
 
-from v2 import config as cfg
-from v2.dataset import decode_video, generate_tubelets, ego10k_video_stream
-from v2.vjepa_encoder import transform_frames, VJEPAEncoder
+from v2_preprocessing import config as cfg
+from v2_preprocessing.dataset import decode_video, generate_tubelets, ego10k_video_stream
+from v2_preprocessing.vjepa_encoder import transform_frames, VJEPAEncoder
 
 logging.basicConfig(
     level=logging.INFO,
@@ -233,7 +233,7 @@ def benchmark_raft(frames: np.ndarray, device: str):
     raft_h = raft_w = cfg.RAFT_RESIZE
 
     # Pre-filter timing (one tubelet)
-    from v2.calibration import compute_frame_diff_score
+    from v2_preprocessing.calibration import compute_frame_diff_score
     with Timer("  compute_frame_diff_score() [CPU pre-filter, 1 tubelet]"):
         score = compute_frame_diff_score(frames[:cfg.TUBELET_RAW_FRAMES])
     log.info(f"  Pre-filter score: {score:.2f}  threshold: {cfg.PRE_FILTER_DIFF_THRESHOLD}")
@@ -260,7 +260,7 @@ def benchmark_raft(frames: np.ndarray, device: str):
     log.info(f"  M_flow: {m_flow:.4f}")
 
     # Full tubelet RAFT (all 63 pairs)
-    from v2.calibration import compute_flow_magnitude
+    from v2_preprocessing.calibration import compute_flow_magnitude
     with Timer(f"  compute_flow_magnitude() [full tubelet, {cfg.TUBELET_RAW_FRAMES-1} pairs]"):
         m_full = compute_flow_magnitude(raft, frames[:cfg.TUBELET_RAW_FRAMES], device=device)
         gpu_sync()
@@ -300,7 +300,7 @@ def benchmark_vjepa_encode(tubelet: np.ndarray, device: str):
         gpu_sync()
 
     # Ψ on GPU
-    from v2.calibration import compute_psi_gpu
+    from v2_preprocessing.calibration import compute_psi_gpu
     with Timer("  compute_psi_gpu()  [Ψ, stays on GPU]"):
         psi_gpu = compute_psi_gpu(z, epsilon=0.01)
         gpu_sync()
@@ -312,7 +312,7 @@ def benchmark_vjepa_encode(tubelet: np.ndarray, device: str):
     log.info(f"  Transfer size: {z_cpu.numel()*4/1e6:.1f} MB")
 
     # Ψ on CPU
-    from v2.calibration import compute_psi
+    from v2_preprocessing.calibration import compute_psi
     with Timer("  compute_psi()  [Ψ, CPU numpy]"):
         psi_cpu = compute_psi(z_cpu.numpy(), epsilon=0.01)
     log.info(f"  Ψ (cpu): {psi_cpu:.4f}")

@@ -7,7 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 
-from v2 import config as cfg
+from v2_preprocessing import config as cfg
 import numpy as np
 from pathlib import Path
 from huggingface_hub import HfApi

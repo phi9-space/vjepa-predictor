@@ -15,7 +15,7 @@ def main():
         load_dotenv(Path(__file__).parent / ".env")
         token = os.environ.get("HF_TOKEN")
         
-    from v2 import config as cfg
+    from v2_preprocessing import config as cfg
     api = HfApi(token=token)
     repo_id = cfg.HF_REPO_LATENTS
     
